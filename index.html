@@ -207,6 +207,30 @@ button:hover { background: #1e2d4a; border-color: var(--accent); color: var(--ac
   transition: border-color 0.15s, transform 0.1s;
 }
 .promo-btn:hover { border-color: var(--accent); transform: scale(1.08); }
+
+.move-history {
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 10px 14px;
+  min-width: 140px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.move-history-title {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+#move-list {
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 0.8rem;
+  line-height: 1.8;
+}
 </style>
 </head>
 <body>
@@ -228,6 +252,13 @@ button:hover { background: #1e2d4a; border-color: var(--accent); color: var(--ac
   <div class="btns">
     <button onclick="resign()">Resign</button>
     <button onclick="newGame()">New Game</button>
+  </div>
+</div>
+
+<div id="move-panel" style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;justify-content:center;margin-top:4px;">
+  <div class="move-history">
+    <div class="move-history-title">Move History</div>
+    <div id="move-list"></div>
   </div>
 </div>
 
@@ -640,6 +671,213 @@ function onSquareClick(r,c) {
   render();
 }
 
+// ---- Move notation ----
+function toAlgebraic(fr, fc, tr, tc, promo, special, captured) {
+  const files = 'abcdefgh';
+  const piece = game.board[tr][tc] || (promo ? { type: promo } : null);
+  const movingPiece = game.board[fr][fc];
+
+  function origFile(c) { return files[c]; }
+  function rank(r) { return 8 - r; }
+
+  const pieceChars = { K:'K',Q:'Q',R:'R',B:'B',N:'N',P:'' };
+
+  if (special === 'castleK') return 'O-O';
+  if (special === 'castleQ') return 'O-O-O';
+
+  let notation = '';
+
+  if (movingPiece.type === 'P') {
+    if (captured) {
+      notation = files[fc] + 'x' + files[tc] + rank(tr);
+    } else {
+      notation = files[tc] + rank(tr);
+    }
+  } else {
+    notation = pieceChars[movingPiece.type] || '';
+    if (captured) notation += 'x';
+    notation += files[tc] + rank(tr);
+  }
+
+  if (promo) notation += '=' + pieceChars[promo];
+
+  return notation;
+}
+
+function renderMoveList() {
+  const el = document.getElementById('move-list');
+  if (!el) return;
+  let html = '';
+  for (let i = 0; i < game.moveHistory.length; i += 2) {
+    const moveNum = Math.floor(i / 2) + 1;
+    const w = game.moveHistory[i];
+    const b = game.moveHistory[i + 1];
+    const wNot = toAlgebraic(w.fr, w.fc, w.tr, w.tc, w.promo, w.special, w.captured);
+    const bNot = b ? toAlgebraic(b.fr, b.fc, b.tr, b.tc, b.promo, b.special, b.captured) : '';
+    html += `<div>${moveNum}. <span style="color:var(--text)">${wNot}</span> ${bNot ? `<span style="color:var(--text-dim)">${bNot}</span>` : ''}</div>`;
+  }
+  el.innerHTML = html;
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---- AI: Minimax with Piece-Square Tables ----
+const PST = {
+  P: [
+    0,  0,  0,  0,  0,  0,  0,  0,
+   50, 50, 50, 50, 50, 50, 50, 50,
+   10, 10, 20, 30, 30, 20, 10, 10,
+    5,  5, 10, 25, 25, 10,  5,  5,
+    0,  0,  0, 20, 20,  0,  0,  0,
+   -5, -5, -5,  0,  0, -5, -5, -5,
+   -5, 10, 10,  0,  0, 10, 10, -5,
+    0,  0,  0,  0,  0,  0,  0,  0,
+  ],
+  N: [
+   -50,-40,-30,-30,-30,-30,-40,-50,
+   -40,-20,  0,  0,  0,  0,-20,-40,
+   -30,  0, 10, 15, 15, 10,  0,-30,
+   -30,  5, 15, 20, 20, 15,  5,-30,
+   -30,  0, 15, 20, 20, 15,  0,-30,
+   -30,  5, 10, 15, 15, 10,  5,-30,
+   -40,-20,  0,  5,  5,  0,-20,-40,
+   -50,-40,-30,-30,-30,-30,-40,-50,
+  ],
+  B: [
+   -20,-10,-10,-10,-10,-10,-10,-20,
+   -10,  0,  0,  0,  0,  0,  0,-10,
+   -10,  0,  5, 10, 10,  5,  0,-10,
+   -10,  5,  5, 10, 10,  5,  5,-10,
+   -10,  0, 10, 10, 10, 10,  0,-10,
+   -10, 10, 10, 10, 10, 10, 10,-10,
+   -10,  5,  0,  0,  0,  0,  5,-10,
+   -20,-10,-10,-10,-10,-10,-10,-20,
+  ],
+  R: [
+     0,  0,  0,  0,  0,  0,  0,  0,
+     5, 10, 10, 10, 10, 10, 10,  5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+     0,  0,  0,  5,  5,  0,  0,  0,
+  ],
+  Q: [
+   -20,-10,-10, -5, -5,-10,-10,-20,
+   -10,  0,  0,  0,  0,  0,  0,-10,
+   -10,  0,  5,  5,  5,  5,  0,-10,
+    -5,  0,  5,  5,  5,  5,  0, -5,
+     0,  0,  5,  5,  5,  5,  0, -5,
+   -10,  5,  5,  5,  5,  5,  0,-10,
+   -10,  0,  5,  0,  0,  0,  0,-10,
+   -20,-10,-10, -5, -5,-10,-10,-20,
+  ],
+  K: [
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -20,-30,-30,-40,-40,-30,-30,-20,
+   -10,-20,-20,-20,-20,-20,-20,-10,
+    20, 20,  0,  0,  0,  0, 20, 20,
+    20, 30, 10,  0,  0, 10, 30, 20,
+  ],
+};
+
+const PST_MG = PST; // using same tables for both phases for simplicity
+
+function pstValue(type, r, c, color) {
+  const idx = color === 'white' ? (7 - r) * 8 + c : r * 8 + c;
+  return PST_MG[type][idx];
+}
+
+function evaluateBoard(g) {
+  let score = 0;
+  const values = { P:100, N:320, B:330, R:500, Q:900 };
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = g.board[r][c];
+      if (p) {
+        const base = values[p.type] || 0;
+        const pst = pstValue(p.type, r, c, p.color);
+        const sign = p.color === 'white' ? 1 : -1;
+        score += sign * (base + pst);
+      }
+    }
+  }
+  return score;
+}
+
+function minimax(g, depth, alpha, beta, maximizing) {
+  if (depth === 0) return evaluateBoard(g);
+
+  const color = maximizing ? 'white' : 'black';
+  let best = maximizing ? -Infinity : Infinity;
+
+  // collect all moves
+  const moves = [];
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (g.board[r][c]?.color === color) {
+        const lm = g.legalMoves(r, c);
+        for (const m of lm) {
+          moves.push({ fr: r, fc: c, ...m });
+        }
+      }
+    }
+  }
+
+  if (moves.length === 0) {
+    if (g.isInCheck(color)) return maximizing ? -100000 + depth : 100000 - depth;
+    return 0; // stalemate
+  }
+
+  for (const mv of moves) {
+    const promo = mv.promo || (g.board[mv.fr][mv.fc].type === 'P' && (mv.r === 0 || mv.r === 7)) ? 'Q' : null;
+    const sim = g.simulate(mv.fr, mv.fc, mv.r, mv.c, promo, mv.special);
+    const val = minimax(sim, depth - 1, alpha, beta, !maximizing);
+
+    if (maximizing) {
+      if (val > best) best = val;
+      if (best > alpha) alpha = best;
+    } else {
+      if (val < best) best = val;
+      if (best < beta) beta = best;
+    }
+    if (beta <= alpha) break;
+  }
+
+  return best;
+}
+
+function getBestMove(g) {
+  const color = 'black';
+  let bestScore = -Infinity;
+  let bestMoves = [];
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (g.board[r][c]?.color === color) {
+        const lm = g.legalMoves(r, c);
+        for (const m of lm) {
+          const promo = m.promo || (g.board[r][c].type === 'P' && (m.r === 0 || m.r === 7)) ? 'Q' : null;
+          const sim = g.simulate(r, c, m.r, m.c, promo, m.special);
+          const score = minimax(sim, 1, -Infinity, Infinity, true);
+          if (score > bestScore) {
+            bestScore = score;
+            bestMoves = [{ fr: r, fc: c, tr: m.r, tc: m.c, promo, special: m.special }];
+          } else if (score === bestScore) {
+            bestMoves.push({ fr: r, fc: c, tr: m.r, tc: m.c, promo, special: m.special });
+          }
+        }
+      }
+    }
+  }
+
+  if (bestMoves.length === 0) return null;
+  return bestMoves[Math.floor(Math.random() * bestMoves.length)];
+}
+
 function executeMove(fr,fc,tr,tc,promo,special) {
   const { captured }=game.makeMove(fr,fc,tr,tc,promo);
   const enemy=game.turn==='white'?'black':'white';
@@ -647,6 +885,8 @@ function executeMove(fr,fc,tr,tc,promo,special) {
   if(game.isStalemate()||game.insufficientMaterial()) {
     game.gameOver=true;
     game.gameOverReason='Draw by '+(game.isStalemate()?'stalemate':'insufficient material');
+    render();
+    renderMoveList();
     return;
   }
   if(game.isInCheck(enemy)) {
@@ -664,12 +904,42 @@ function executeMove(fr,fc,tr,tc,promo,special) {
     }
   }
   render();
+  renderMoveList();
+
+  // AI move: computer plays black
+  if(!game.gameOver && game.turn === 'black') {
+    setTimeout(() => {
+      const aiMove = getBestMove(game);
+      if(aiMove) {
+        const { fr, fc, tr, tc, promo, special } = aiMove;
+        if(promo) {
+          // direct promotion
+          const p = game.board[fr][fc];
+          game.board[fr][fc] = null;
+          p.type = promo;
+          game.board[tr][tc] = p;
+          const spec = game._getSpecial(fr, fc, tr, tc);
+          game.lastMove = { from: [fr, fc], to: [tr, tc] };
+          game.epSquare = null;
+          game.moveHistory.push({ fr, fc, tr, tc, captured: null, special: spec, promo });
+          game.turn = 'white';
+          if (game.turn === 'white') game.fullMoveNumber++;
+          game.halfMoveClock = 0;
+          render();
+          renderMoveList();
+        } else {
+          executeMove(fr, fc, tr, tc, promo, special);
+        }
+      }
+    }, 300);
+  }
 }
 
-function showPromotion(fr,fc,tr,tc) {
+function showPromotion(fr,fc,tr,tc, aiFlag) {
   const overlay=document.getElementById('promotion-overlay');
   const choices=document.getElementById('promotion-choices');
-  const color=game.board[fr][fc].color;
+  const color=aiFlag ? 'black' : game.board[fr][fc].color;
+  const actualColor = color; // aiFlag means black is moving
   choices.innerHTML='';
   for(const type of['Q','R','B','N']) {
     const btn=document.createElement('button');
@@ -679,7 +949,24 @@ function showPromotion(fr,fc,tr,tc) {
     btn.style.color=color==='white'?'#fff':'#111';
     btn.addEventListener('click',()=>{
       overlay.style.display='none';
-      executeMove(fr,fc,tr,tc,type);
+      if (aiFlag) {
+        // AI is black — execute the move then trigger another AI move
+        game.board[fr][fc].type = type;
+        game.board[tr][tc] = game.board[fr][fc];
+        game.board[fr][fc] = null;
+        const special = game._getSpecial(fr, fc, tr, tc);
+        game.lastMove = { from: [fr, fc], to: [tr, tc] };
+        game.epSquare = null;
+        if (type === 'P' && Math.abs(fr - tr) === 2) game.epSquare = [(fr + tr) / 2, tc];
+        game.moveHistory.push({ fr, fc, tr, tc, captured: null, special, promo: type });
+        game.turn = 'white';
+        if (game.turn === 'white') game.fullMoveNumber++;
+        game.halfMoveClock = 0;
+        render();
+        renderMoveList();
+      } else {
+        executeMove(fr,fc,tr,tc,type);
+      }
     });
     choices.appendChild(btn);
   }
@@ -691,15 +978,16 @@ function resign() {
   game.gameOver=true;
   game.gameOverReason=(game.turn==='white'?'Black':'White')+' wins — resignation';
   render();
+  renderMoveList();
 }
 
 function newGame() {
   game.reset();
   game.selected=null;
   game.lastMove=null;
-  game.legalMoves=[];
   currentLegalMoves=[];
   render();
+  renderMoveList();
 }
 
 render();
