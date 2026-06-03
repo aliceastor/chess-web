@@ -7,7 +7,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: chess-web
 
 jobs:
   build-and-push:
@@ -20,6 +20,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Log in to Container Registry
         uses: docker/login-action@v3
         with:
@@ -31,7 +34,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}
           tags: |
             type=raw,value=latest
             type=sha,prefix=
@@ -43,3 +46,27 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  set-visibility:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set GHCR package visibility to private
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+        run: |
+          sleep 5
+          PACKAGE_URL="https://api.github.com/user/packages/container/${IMAGE_NAME}/house"
+          RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT \
+            -H "Authorization: token $GH_TOKEN" \
+            -H "Content-Type: application/json" \
+            "$PACKAGE_URL" \
+            -d '{"visibility": "private"}')
+          if [ "$RESPONSE" = "200" ] || [ "$RESPONSE" = "204" ]; then
+            echo "GHCR package visibility set to private"
+          else
+            echo "Warning: Could not set visibility (HTTP $RESPONSE). Package may need manual setting."
+          fi
